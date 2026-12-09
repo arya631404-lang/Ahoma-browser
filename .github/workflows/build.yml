@@ -1,104 +1,83 @@
 name: Ahoma Android from ZIP
-
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
-
 permissions:
   contents: read
 
 env:
-  SOURCE_ZIP: "Ahoma-1.1-preview-source.zip"
+  SOURCE_ZIP: Ahoma-1.1-preview-source.zip
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Extract ZIP and find Android project
-        shell: bash
+      - name: Extract source and locate project
         run: |
           set -euo pipefail
-
           if [[ ! -f "$SOURCE_ZIP" ]]; then
-            echo "::error::File not found: $SOURCE_ZIP. Upload it to the repository root."
+            echo "::error::Missing $SOURCE_ZIP. Upload it or correct SOURCE_ZIP."
             exit 1
           fi
-
           src=$(mktemp -d "$RUNNER_TEMP/ahoma.XXXXXX")
           python3 -m zipfile -e "$SOURCE_ZIP" "$src"
-
           roots=()
           while IFS= read -r -d '' settings; do
             dir=$(dirname "$settings")
-            if [[ -f "$dir/app/build.gradle.kts" ]]; then
-              roots+=("$dir")
-            fi
-          done < <(find "$src" -type f -name settings.gradle.kts -print0)
-
+            if [[ -f "$dir/app/build.gradle.kts" ]]; then roots+=("$dir"); fi
+          done < <(find "$src" -name settings.gradle.kts -type f -print0)
           if [[ ${#roots[@]} -ne 1 ]]; then
-            echo "::error::Expected one Android project inside the ZIP; found ${#roots[@]}."
+            echo "::error::Expected one Android project inside ZIP; found ${#roots[@]}."
             exit 1
           fi
-
           echo "PROJECT_DIR=${roots[0]}" >> "$GITHUB_ENV"
-          echo "VERSION=1.1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
-          echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
+          echo "VERSION=1.2.0.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - name: Bundle signed uBlock Origin
+        run: |
+          set -euo pipefail
+          dest="$PROJECT_DIR/app/src/main/assets/addons/ublock-origin.xpi"
+          mkdir -p "$(dirname "$dest")"
+          if curl -fsSL --retry 3 --max-time 180 -o "$dest" \
+               "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi" \
+             && ver=$(python3 "$PROJECT_DIR/tools/check_xpi.py" "$dest"); then
+            echo "uBlock Origin bundled: $ver" >> "$GITHUB_STEP_SUMMARY"
+          else
+            rm -f "$dest"
+            echo "::warning::uBlock Origin was not bundled; the app will download it from addons.mozilla.org on first launch."
+          fi
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Build debug APK
-        shell: bash
+      - name: Build APK from extracted source
         run: |
-          set -euo pipefail
-          gradle -p "$PROJECT_DIR" :app:assembleDebug \
+          gradle -p "$PROJECT_DIR" :app:assembleDebug --stacktrace \
             -PappVersion="$VERSION" \
-            -PbuildNumber="$BUILD_NUMBER" \
-            --stacktrace
-
-      - name: Collect APK and matching source ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
+            -PbuildNumber="$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))"
           mkdir -p dist
-          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" \
-             "dist/Ahoma-${VERSION}-debug.apk"
-          cp "$SOURCE_ZIP" "dist/Ahoma-${VERSION}-source.zip"
-          cd dist
-          sha256sum *.apk *.zip > SHA256SUMS.txt
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" "dist/Ahoma-$VERSION-debug.apk"
+          cp "$SOURCE_ZIP" "dist/Ahoma-$VERSION-source.zip"
 
-      - name: Upload APK and source ZIP
-        id: upload
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        id: files
         with:
           name: Ahoma-${{ env.VERSION }}
           path: dist/
           compression-level: 0
           if-no-files-found: error
-
       - name: Show download link
-        env:
-          DOWNLOAD_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: |
-          echo "### Ahoma ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK + source ZIP: $DOWNLOAD_URL" >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'APK + source ZIP → ${{ steps.files.outputs.artifact-url }}' >> "$GITHUB_STEP_SUMMARY"
