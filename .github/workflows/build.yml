@@ -9,21 +9,25 @@ permissions:
   contents: read
 
 env:
-  SOURCE_ZIP: Ahoma-1.1-preview-source.zip
+  SOURCE_ZIP: "Ahoma-1.1-preview-source.zip"
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Extract source and locate project
+      - name: Extract ZIP and find Android project
+        shell: bash
         run: |
           set -euo pipefail
+
           if [[ ! -f "$SOURCE_ZIP" ]]; then
-            echo "::error::Missing $SOURCE_ZIP. Upload it or correct SOURCE_ZIP."
+            echo "::error::File not found: $SOURCE_ZIP. Upload it to the repository root."
             exit 1
           fi
 
@@ -36,40 +40,56 @@ jobs:
             if [[ -f "$dir/app/build.gradle.kts" ]]; then
               roots+=("$dir")
             fi
-          done < <(find "$src" -name settings.gradle.kts -type f -print0)
+          done < <(find "$src" -type f -name settings.gradle.kts -print0)
 
           if [[ ${#roots[@]} -ne 1 ]]; then
-            echo "::error::Expected one Android project inside ZIP; found ${#roots[@]}."
+            echo "::error::Expected one Android project inside the ZIP; found ${#roots[@]}."
             exit 1
           fi
 
           echo "PROJECT_DIR=${roots[0]}" >> "$GITHUB_ENV"
-          echo "VERSION=1.1.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          echo "VERSION=1.1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Build APK from extracted source
+      - name: Build debug APK
+        shell: bash
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
-          gradle -p "$PROJECT_DIR" :app:assembleDebug --stacktrace \
+          set -euo pipefail
+          gradle -p "$PROJECT_DIR" :app:assembleDebug \
             -PappVersion="$VERSION" \
-            -PbuildNumber="$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))"
+            -PbuildNumber="$BUILD_NUMBER" \
+            --stacktrace
 
+      - name: Collect APK and matching source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist
-          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" "dist/Ahoma-$VERSION-debug.apk"
-          cp "$SOURCE_ZIP" "dist/Ahoma-$VERSION-source.zip"
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" \
+             "dist/Ahoma-${VERSION}-debug.apk"
+          cp "$SOURCE_ZIP" "dist/Ahoma-${VERSION}-source.zip"
+          cd dist
+          sha256sum *.apk *.zip > SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
-        id: files
+      - name: Upload APK and source ZIP
+        id: upload
+        uses: actions/upload-artifact@v4
         with:
           name: Ahoma-${{ env.VERSION }}
           path: dist/
@@ -77,4 +97,8 @@ jobs:
           if-no-files-found: error
 
       - name: Show download link
-        run: echo 'APK + source ZIP → ${{ steps.files.outputs.artifact-url }}' >> "$GITHUB_STEP_SUMMARY"
+        env:
+          DOWNLOAD_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "### Ahoma ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          echo "APK + source ZIP: $DOWNLOAD_URL" >> "$GITHUB_STEP_SUMMARY"
