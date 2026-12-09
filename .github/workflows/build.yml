@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_ZIP: Ahoma-1.1-preview-source.zip
+  SOURCE_ZIP: Ahoma-1.2-source.zip
 
 jobs:
   build:
